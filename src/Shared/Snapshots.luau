@@ -71,6 +71,7 @@ const function Push<Value, Velocity>(self: Snapshot<Value, Velocity>, timeStamp:
 	const cache: { SnapshotData<Value, Velocity> } = self.cache
 	const count: number = self.count
 	const head: number = self.head
+	self.version += 1
 
 	if count == 0 then
 		const slot = cache[head]
@@ -268,6 +269,7 @@ const function Clear<Value, Velocity>(self: Snapshot<Value, Velocity>)
 	self.peakSpeed = 0
 	self.hint = 1
 	self.stoppedAt = nil
+	self.version += 1
 end
 
 const function New<Value, Velocity>(lerpFunction: (Value, Value, Velocity, Velocity, number, number) -> Value): Snapshot<Value, Velocity>
@@ -283,6 +285,7 @@ const function New<Value, Velocity>(lerpFunction: (Value, Value, Velocity, Veloc
 		lockedTime = 0,
 		peakSpeed = 0,
 		hint = 1,
+		version = 0,
 		Lerp = lerpFunction,
 
 		Push = Push,
