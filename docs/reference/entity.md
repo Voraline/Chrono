@@ -89,7 +89,7 @@ Returns the interpolated CFrame at `time`. Times outside the history return the 
 
 #### `GetTargetRenderTime(entity) -> number`
 
-Returns the client's render time on the server's clock for server-owned entities, or the owner's clock for client-owned ones. Returns `-1` on the server.
+Returns the client's render time on the server's clock for server-owned entities, or the owner's clock for client-owned ones, minus the entity's render offset (see `SetRenderOffset`). Returns `-1` on the server.
 
 #### `Clear(entity) -> ()`
 
@@ -119,9 +119,9 @@ Switches the entity to another entity type. An unknown name falls back to `DEFAU
 
 The name of the entity's type, such as `"PLAYER"`, which you can pass back to `SetConfig`. An entity created with an unknown name returns `"DEFAULT"`. For the type's settings, use `entity.entityConfig`, or pass the name to `Config.GetEntityType`, which returns the settings table rather than a name.
 
-#### `SetInterpolationMode(entity, mode: "CFRAME" | "ALIGN" | "NONE" | nil) -> ()`
+#### `SetInterpolationMode(entity, mode: "CFRAME" | "BULK" | "ALIGN" | "NONE" | nil) -> ()`
 
-Overrides `INTERPOLATION_MODE` for this entity. Pass nil to use the type's mode. Server calls replicate to clients.
+Overrides `INTERPOLATION_MODE` for this entity. Pass nil to use the type's mode. Server calls replicate to clients. A [function mode](../getting-started/configurations.md#interpolation-mode-function) can only be set in the entity type.
 
 - `CFRAME`: sets the primary part's CFrame directly.
 - `ALIGN`: uses `AlignPosition` and `AlignOrientation` for local physics. See [Ragdolls](../guides/ragdolls.md).
@@ -134,6 +134,10 @@ Returns the entity's client clock, or nil on the server.
 #### `SetClockBuffer(entity, buffer: number?) -> ()`
 
 Client only. Sets a per-entity buffer in seconds. `0` or less uses an automatic buffer. nil restores the type's `BUFFER`.
+
+#### `SetRenderOffset(entity, seconds: number?) -> ()`
+
+Client only. Draws the entity `seconds` back in time than its clock, without changing the clock. `0` or nil removes the offset.
 
 #### `SetBroadPhase(entity, broadPhase: Vector3?) -> ()`
 

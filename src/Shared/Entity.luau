@@ -12,6 +12,7 @@ const Signal = require(script.Parent.Signal)
 const Events = require(script.Parent.Events)
 const ModelHelper = require(script.Parent.ModelHelper)
 const AlignDriver = require(script.Parent.Parent.Client.AlignDriver)
+const Velocity = require(script.Parent.Parent.Client.Velocity)
 const Warn = require(script.Parent.Warn)
 const HumanoidState = require(script.Parent.HumanoidState)
 const CFrameLock = require(script.Parent.CFrameLock)
@@ -23,7 +24,7 @@ const LOCAL_PLAYER = if IS_SERVER then nil else Players.LocalPlayer
 const CHRONO_PRIMARY = "__CHRONO_PRIMARY"
 const DELOAD_PARENT = "__CHRONO_DELOAD_PARENT"
 const OWNER_SMOOTH_TIME = 0.3
-const INTERPOLATION_MODES = { CFRAME = true, ALIGN = true, NONE = true }
+const INTERPOLATION_MODES = { CFRAME = true, ALIGN = true, BULK = true, NONE = true }
 
 const function GetInterpolationFunction(config: Types.EntityConfig): Types.InterpolationFunction
 	return config.INTERPOLATION_FUNCTION or InterpolationMath.HermiteCFrame
@@ -214,6 +215,7 @@ const function CheckNetworkOwner(self: Entity, prev: Player?)
 		end
 	else
 		if self.isContextOwner then
+			Velocity.Clear(self, GetPart(self))
 			AlignDriver.Clear(self)
 		end
 		const locked = self._lockedCFReplication
@@ -479,12 +481,15 @@ function Entity.new(
 end
 
 const function DefaultDeload(self: Entity, model: (Model | BasePart)?)
+	if not model then
+		return
+	end
 	if self.modelReplicationMode == "CUSTOM" then
 		SafeDestroy(model)
 		return
 	end
-	-- A NATIVE model destroyed on the server can be gone before the removal arrives
-	if not model or not model.Parent then
+
+	if not model.Parent then
 		return
 	end
 
@@ -504,10 +509,52 @@ const function DefaultDeload(self: Entity, model: (Model | BasePart)?)
 	end
 end
 
+const function RunDeload(self: Entity, reason: Types.DeloadReason)
+	const model = self.model
+	if not model or not model.Parent then
+		if self.modelReplicationMode == "CUSTOM" then
+			SafeDestroy(model)
+		end
+		return
+	end
+	const deload = self.entityConfig and self.entityConfig.DELOAD_FUNCTION
+	if deload then
+		const ok, handled = pcall(deload, self, model, reason)
+		if not ok then
+			Warn.high("DELOAD_FUNCTION errored for", self, handled)
+		elseif handled == true then
+			return
+		end
+
+		const current = Holder.GetEntityFromId(self.id)
+		--edge case in case the deload function yields
+		if current and current.model == model then
+			return
+		end
+	end
+	DefaultDeload(self, model)
+end
+
+function Entity._Load(self: Entity)
+	const model = self.model
+	if IS_SERVER or self._loaded or self.destroyed or not model or type(model) == "string" then
+		return
+	end
+	self._loaded = true
+	const load = self.entityConfig and self.entityConfig.LOAD_FUNCTION
+	if load then
+		task.spawn(load, self, model)
+	end
+end
+
 --[=[
 	Destroys the entity, unregistering it and cleaning up resources. Does nothing if already destroyed.
 ]=]
 function Entity.Destroy(self: Entity)
+	Entity._Deload(self, "DESTROYED")
+end
+
+function Entity._Deload(self: Entity, reason: Types.DeloadReason)
 	if self.destroyed then
 		return
 	end
@@ -529,6 +576,7 @@ function Entity.Destroy(self: Entity)
 
 	HumanoidState.Stop(self)
 
+	Velocity.Clear(self, GetPart(self))
 	AlignDriver.Clear(self)
 
 	if not IS_SERVER then
@@ -538,7 +586,11 @@ function Entity.Destroy(self: Entity)
 				CFrameLock.Unlock(primaryPart)
 			end
 		end
-		DefaultDeload(self, self.model)
+		if self.entityConfig and self.entityConfig.DELOAD_FUNCTION then
+			task.spawn(RunDeload, self, reason)
+		else
+			RunDeload(self, reason)
+		end
 	else
 		SafeDestroy(self.model)
 	end
@@ -786,12 +838,7 @@ function Entity._ApplyOwnerSmoothing(self: Entity, cframe: CFrame): CFrame
 		* cframe.Rotation
 end
 
---[=[
-	Gets the entity's client clock. First checks _clientClock then falls back to entity config
-
-	@return The client clock, or nil if no clock is available
-]=]
-function Entity.GetClock(self: Entity): Types.ClientClock?
+const function GetClock(self: Entity): Types.ClientClock?
 	if self._clientClock then
 		return self._clientClock
 	end
@@ -803,16 +850,41 @@ function Entity.GetClock(self: Entity): Types.ClientClock?
 end
 
 --[=[
-	Gets the target render time from the entity's client clock.
+	Gets the entity's client clock. First checks _clientClock then falls back to entity config
+
+	@return The client clock, or nil if no clock is available
+]=]
+function Entity.GetClock(self: Entity): Types.ClientClock?
+	return GetClock(self)
+end
+
+--[=[
+	Gets the target render time from the entity's client clock, minus its render offset.
 
 	@return The target render time, or -1 if no clock is available.
 ]=]
 function Entity.GetTargetRenderTime(self: Entity): number
-	const clock = Entity.GetClock(self)
+	const clock = GetClock(self)
 	if not clock then
 		return -1
 	end
-	return clock:GetTargetRenderTime()
+	return clock:GetTargetRenderTime() - (self._renderOffset or 0)
+end
+
+--[=[
+	Client only. Draws the entity this many seconds back.
+
+	@param seconds Seconds to draw behind the clock, 0 or more.
+]=]
+function Entity.SetRenderOffset(self: Entity, seconds: number?)
+	if IS_SERVER then
+		error("Chrono: Entity.SetRenderOffset can only be called on the client", 2)
+	end
+	if seconds ~= nil and (type(seconds) ~= "number" or seconds ~= seconds or seconds < 0 or seconds == math.huge) then
+		error(`Chrono: Entity.SetRenderOffset expected a number of 0 or more, got {seconds}`, 2)
+	end
+	self._renderOffset = if seconds == 0 then nil else seconds
+	self._renderedVersion = nil
 end
 
 --[=[
@@ -913,6 +985,7 @@ function Entity.SetConfig(self: Entity, entityConfig: string)
 		config = Config._GetEntityType("DEFAULT")
 	end
 	RegisterChange(self, "entityConfig", config, false, config.NAME)
+	self._renderedVersion = nil
 	HumanoidState.Refresh(self)
 	if self.snapshot then
 		self.snapshot.Lerp = GetInterpolationFunction(config)
@@ -927,6 +1000,7 @@ function Entity.SetConfig(self: Entity, entityConfig: string)
 		end
 		return
 	end
+	Velocity.Clear(self, GetPart(self))
 	UpdateClientAnchor(self)
 	const clientClock = self._clientClock
 	if clientClock then
@@ -979,14 +1053,19 @@ end
 --[=[
 	Switches how the client applies interpolated transforms to this entity.
 
-	@param mode "CFRAME", "ALIGN" or "NONE".
+	@param mode "CFRAME", "ALIGN", "BULK" or "NONE". Function modes can only be set in the entity type.
 ]=]
 function Entity.SetInterpolationMode(self: Entity, mode: Types.INTERPOLATION_MODE)
 	if mode and not INTERPOLATION_MODES[mode] then
-		error(`Chrono: Entity.SetInterpolationMode expected "CFRAME", "ALIGN" or "NONE", got {mode}`, 2)
+		error(
+			`Chrono: Entity.SetInterpolationMode expected "CFRAME", "ALIGN", "BULK" or "NONE", got {tostring(mode)}`,
+			2
+		)
 	end
 	RegisterChange(self, "_interpolationMode", mode)
+	self._renderedVersion = nil
 
+	Velocity.Clear(self, GetPart(self))
 	if mode == "ALIGN" then
 		HumanoidState.Refresh(self, true)
 	else

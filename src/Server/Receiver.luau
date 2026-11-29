@@ -8,7 +8,7 @@ const Types = require(Shared.Types)
 
 type MiddleMan = {
 	priority: number,
-	func: (player: Player, entity: Types.Entity, cframe: CFrame, arriveTime: number) -> boolean,
+	func: (player: Player, entity: Types.Entity, cframe: CFrame, arriveTime: number) -> Verdict,
 }
 const MiddleMans: { [string]: MiddleMan } = {}
 local SortedMiddleMans: { MiddleMan } = {}
@@ -17,6 +17,7 @@ const InterpolationMath = require(Shared.InterpolationMath)
 const Warn = require(Shared.Warn)
 const ServerClock = require(script.Parent.ServerClock)
 const Rollback = require(script.Parent.Rollback)
+const Sender = require(script.Parent.Sender)
 const Holder = require(Shared.Holder)
 const Entity = require(Shared.Entity)
 const Config = require(Shared.Config)
@@ -39,16 +40,19 @@ const FULL_BYTES = 4 * 3 + 2 * 3
 const YAW_BYTES = 4 * 3 + 2
 const BASE_TELEPORT_TIME_THRESHOLD = 0.5
 
-const function FireMiddleMans(player: Player, entity: Types.Entity, cframe: CFrame, arriveTime: number): boolean
+-- true blocks the packet, a Vector3 relays that position instead of the claimed one
+type Verdict = boolean | Vector3
+
+const function FireMiddleMans(player: Player, entity: Types.Entity, cframe: CFrame, arriveTime: number): Verdict
 	if #SortedMiddleMans == 0 then
 		return false
 	end
 	debug.profilebegin("FireMiddleMans")
 	for _, mmData in SortedMiddleMans do
-		const block = mmData.func(player, entity, cframe, arriveTime)
-		if block then
+		const verdict = mmData.func(player, entity, cframe, arriveTime)
+		if verdict then
 			debug.profileend()
-			return true
+			return verdict
 		end
 	end
 	debug.profileend()
@@ -165,11 +169,17 @@ const function HandleEntity(
 	end
 
 	debug.profilebegin("HandleEntity.FireMiddleMans")
-	if FireMiddleMans(player, entity, cframe, serverClock) then
-		debug.profileend()
+	const verdict = FireMiddleMans(player, entity, cframe, serverClock)
+	debug.profileend()
+	if typeof(verdict) == "Vector3" then
+		-- the relayed bytes carry the position as three f32 after the u16 id and u8 flags
+		buffer.writef32(copyB, 3, verdict.X)
+		buffer.writef32(copyB, 7, verdict.Y)
+		buffer.writef32(copyB, 11, verdict.Z)
+		cframe = CFrame.new(verdict) * cframe.Rotation
+	elseif verdict then
 		return
 	end
-	debug.profileend()
 	local velocity = nil
 	if Config.FLAGS.SERVER_VELOCITY_FIX and entity.snapshot and entity.lastClientClock then
 		const latest = entity.snapshot:GetLatest()
@@ -197,6 +207,7 @@ const function HandleEntity(
 			buffer.writeu8(copyB, 2, bit32.bor(buffer.readu8(copyB, 2), teleportFlag))
 		end
 		entity.arriveFrame = frame
+		Sender.MarkActive(entity)
 
 		entity.lastClientClock = clientClock
 		entity.cframeBuffer = copyB
@@ -256,7 +267,7 @@ end
 
 	@param name The unique name of the middle man
 	@param priority The priority of the middle man ( higher priority runs first )
-	@param func The function to call. Should return true to block the update, else allow it.
+	@param func The function to call. Return true to block the update, a Vector3 to relay that position instead (rotation kept, the owner isn't moved), or false/nil to allow it.
 ]=]
 function Receiver.RegisterMiddleMan(
 	name: string,
@@ -266,7 +277,7 @@ function Receiver.RegisterMiddleMan(
 		entity: Types.Entity,
 		cframe: CFrame,
 		arriveTime: number
-	) -> boolean
+	) -> Verdict
 )
 	MiddleMans[name] = { priority = priority, func = func }
 	SortMiddleMans()

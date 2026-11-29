@@ -91,11 +91,35 @@ export type PlayerEntityHolder = {
 	REPLICATED: { [Entity]: true },
 	EntityAdded: Signal<(Entity) -> (), Entity>,
 	EntityRemoving: Signal<(Entity) -> (), Entity>,
+	_syncedVersion: number?,
+	_lists: { [Entity]: boolean }?,
 }
 
 export type MODEL_REPLICATION_MODE = "NATIVE" | "NATIVE_WITH_LOCK" | "CUSTOM"
 
-export type INTERPOLATION_MODE = "CFRAME" | "ALIGN" | "NONE"
+export type INTERPOLATION_MODE = "CFRAME" | "ALIGN" | "BULK" | "NONE"
+
+export type ESTIMATE_VELOCITY = "NONE" | "LINEAR" | "ANGULAR" | "BOTH"
+
+export type VelocityState = {
+	cframe: CFrame,
+	time: number,
+	linear: Vector3,
+	angular: Vector3,
+}
+
+export type InterpolationModeFunction = (
+	entity: Entity,
+	part: BasePart,
+	cframe: CFrame,
+	renderTime: number,
+	linearVelocity: Vector3?, -- set when ESTIMATE_VELOCITY isn't NONE
+	angularVelocity: Vector3? -- set when ESTIMATE_VELOCITY isn't NONE
+) -> boolean?
+
+export type DeloadReason = "DESTROYED" | "OUT_OF_RANGE"
+export type DeloadFunction = (entity: Entity, model: Model | BasePart?, reason: DeloadReason) -> boolean?
+export type LoadFunction = (entity: Entity, model: Model | BasePart) -> ()
 
 export type InterpolationFunction = (
 	from: CFrame,
@@ -113,8 +137,8 @@ export type AlignDriver = {
 	alignPosition: AlignPosition,
 	alignOrientation: AlignOrientation,
 	velocity: Vector3?,
-	lastPosition: Vector3?,
-	lastTime: number?,
+	angularVelocity: Vector3?,
+	velocityMode: ESTIMATE_VELOCITY?, -- ESTIMATE_VELOCITY, nil when off
 }
 
 export type EntityConfig = {
@@ -136,8 +160,11 @@ export type EntityConfig = {
 	HALF_TICK_MARGIN: number?, -- defaults to 0
 	CUSTOM_INTERPOLATION: boolean?,
 	ASSEMBLY_ROOT_PART_CHECK: boolean?,
-	INTERPOLATION_MODE: INTERPOLATION_MODE?, -- defaults to DEFAULT_INTERPOLATION_MODE
+	INTERPOLATION_MODE: (INTERPOLATION_MODE | InterpolationModeFunction)?, -- defaults to DEFAULT_INTERPOLATION_MODE
 	INTERPOLATION_FUNCTION: InterpolationFunction?, -- nil uses Hermite position + CFrame:Lerp rotation
+	ESTIMATE_VELOCITY: ESTIMATE_VELOCITY?, -- defaults to "NONE"
+	DELOAD_FUNCTION: DeloadFunction?, -- nil uses the default deload behavior
+	LOAD_FUNCTION: LoadFunction?,
 	UpdateBuffer: (self: EntityConfig, buffer: number) -> ()?,
 }
 
@@ -154,8 +181,11 @@ export type EntityConfigInput = {
 	HALF_TICK_DISTANCE: number?,
 	HALF_TICK_MARGIN: number?, -- Studs past HALF_TICK_DISTANCE an entity a player already has stays replicated
 	CUSTOM_INTERPOLATION: boolean?,
-	INTERPOLATION_MODE: INTERPOLATION_MODE?, -- "CFRAME" sets CFrame directly, "ALIGN" drives AlignPosition/AlignOrientation
+	INTERPOLATION_MODE: (INTERPOLATION_MODE | InterpolationModeFunction)?, -- "CFRAME" sets CFrame directly, "BULK" batches it with BulkMoveTo, "ALIGN" drives AlignPosition/AlignOrientation, or a function
 	INTERPOLATION_FUNCTION: InterpolationFunction?, -- Interpolates between two snapshots.
+	ESTIMATE_VELOCITY: ESTIMATE_VELOCITY?,
+	DELOAD_FUNCTION: DeloadFunction?, -- Client only. Return true to skip the default deload behavior.
+	LOAD_FUNCTION: LoadFunction?, -- Client only. Runs once when the entity first has a model.
 	-- Might consider giving a config level replication rules instead of just entity
 }
 
@@ -253,6 +283,7 @@ export type Entity = {
 	modelReplicationMode: "NATIVE" | "CUSTOM"?,
 	_chronoPrimary: string?,
 	_modelHandle: InstanceHandle?, -- (Client) resolves NATIVE models that stream in late
+	_loaded: boolean?, -- (Client) LOAD_FUNCTION has run
 	_lockedCFReplication: boolean?,
 	_cfLockFailed: boolean?, -- (Client) retry the lock once the part exists
 	broadPhase: vector?,
@@ -288,11 +319,14 @@ export type Entity = {
 	interpolation: boolean,
 	_interpolationMode: INTERPOLATION_MODE?,
 	_alignDriver: AlignDriver?,
+	_velocity: VelocityState?, -- velocity estimate (ESTIMATE_VELOCITY and ALIGN)
 	_clockBuffer: number?, -- per entity buffer override from SetClockBuffer
 	_clientClock: ClientClock?, -- own clock for player owned or custom buffered entities
 	_ownerChangedAt: number?, -- time when owner changed
 	_ownerSmoothing: { offset: Vector3, rotation: CFrame, start: number }?,
 	_renderedVersion: number?, -- (Client) snapshot version whose final CFrame has been drawn
+	_renderOffset: number?, -- (Client) seconds drawn behind the clock, from SetRenderOffset
+	_renderedCFrame: CFrame?, -- (Client) the CFrame drawn for _renderedVersion
 	_outofBroadPhaseTick: number?,
 
 	-- Humanoid state replication

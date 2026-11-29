@@ -55,7 +55,7 @@ export type SetConfig =
 	& ("ROLLBACK_NOCLIP_MARGIN", number) -> ()
 local LOCKED = false
 const BASE_CONFIG = {
-	__VERSION = "v2.3.0",
+	__VERSION = "v2.4.2",
 	CHECK_NEW_VERSION = true,
 	MAX_TOTAL_BYTES_PER_FRAME_PER_PLAYER = 300, -- Base line value
 	MIN_BUFFER = 0.09,
@@ -156,7 +156,8 @@ const ENTITY_MODELS = {}
 const MODEL_BROAD_PHASES = {}
 
 const MODEL_MODES = { "NATIVE", "NATIVE_WITH_LOCK", "CUSTOM" }
-const INTERPOLATION_MODES = { "CFRAME", "ALIGN", "NONE" }
+const INTERPOLATION_MODES = { "CFRAME", "ALIGN", "BULK", "NONE" }
+const ESTIMATE_VELOCITY_MODES = { "NONE", "LINEAR", "ANGULAR", "BOTH" }
 const PLAYER_FILTERS = { "NONE", "PLAYER_ENTITIES", "PLAYER_CHARACTERS" }
 const CONFIG_OPTIONS = {
 	DEFAULT_MODEL_REPLICATION_MODE = MODEL_MODES,
@@ -207,12 +208,23 @@ const function CheckEntityType(name: string, config: Types.EntityConfigInput)
 	if config.MODEL_REPLICATION_MODE ~= nil then
 		CheckOption(`entity type "{name}" MODEL_REPLICATION_MODE`, config.MODEL_REPLICATION_MODE, MODEL_MODES)
 	end
-	if config.INTERPOLATION_MODE ~= nil then
+	if config.INTERPOLATION_MODE ~= nil and type(config.INTERPOLATION_MODE) ~= "function" then
 		CheckOption(`entity type "{name}" INTERPOLATION_MODE`, config.INTERPOLATION_MODE, INTERPOLATION_MODES)
+	end
+	if config.ESTIMATE_VELOCITY ~= nil then
+		CheckOption(`entity type "{name}" ESTIMATE_VELOCITY`, config.ESTIMATE_VELOCITY, ESTIMATE_VELOCITY_MODES)
 	end
 	assert(
 		config.INTERPOLATION_FUNCTION == nil or type(config.INTERPOLATION_FUNCTION) == "function",
 		`Chrono: entity type "{name}" INTERPOLATION_FUNCTION must be a function`
+	)
+	assert(
+		config.DELOAD_FUNCTION == nil or type(config.DELOAD_FUNCTION) == "function",
+		`Chrono: entity type "{name}" DELOAD_FUNCTION must be a function`
+	)
+	assert(
+		config.LOAD_FUNCTION == nil or type(config.LOAD_FUNCTION) == "function",
+		`Chrono: entity type "{name}" LOAD_FUNCTION must be a function`
 	)
 end
 

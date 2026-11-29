@@ -179,8 +179,10 @@ Register your own with `Config.RegisterEntityType(name, settings)` before starti
 | `BUFFER` | automatic | Interpolation delay in seconds. `0` or omitted uses an automatic buffer. See [Buffering](#buffering). |
 | `FULL_ROTATION` | `false` | Send full 3D rotation instead of only yaw. |
 | `MODEL_REPLICATION_MODE` | `DEFAULT_MODEL_REPLICATION_MODE` | `NATIVE`, `NATIVE_WITH_LOCK` or `CUSTOM`. |
-| `INTERPOLATION_MODE` | `DEFAULT_INTERPOLATION_MODE` | `CFRAME`, `ALIGN` or `NONE`. |
+| `INTERPOLATION_MODE` | `DEFAULT_INTERPOLATION_MODE` | `CFRAME`, `BULK`, `ALIGN`, `NONE` or a function. See [Interpolation mode](#interpolation-mode). |
 | `INTERPOLATION_FUNCTION` | Hermite | Function that blends two snapshots. See [Interpolation function](#interpolation-function). |
+| `DELOAD_FUNCTION` | `nil` | Client-only function run when an entity is removed. See [Deload function](#deload-function). |
+| `LOAD_FUNCTION` | `nil` | Client-only function run once when an entity first has a model. See [Load function](#load-function). |
 | `NORMAL_TICK_DISTANCE` | `DEFAULT_NORMAL_TICK_DISTANCE` | Full-rate distance. |
 | `HALF_TICK_DISTANCE` | `DEFAULT_HALF_TICK_DISTANCE` | Half-rate distance. |
 | `HALF_TICK_MARGIN` | `0` | Studs past `HALF_TICK_DISTANCE` an entity stays sent to a player who already has it. See [Half tick margin](#half-tick-margin). |
@@ -188,6 +190,7 @@ Register your own with `Config.RegisterEntityType(name, settings)` before starti
 | `STORE_SNAPSHOTS` | `false` | Keep snapshot history on the server for server-owned entities, for [lag compensation](../guides/lag-compensation.md). Client-owned entities always keep it. |
 | `CUSTOM_INTERPOLATION` | `false` | Disable Chrono's interpolation for this type. Prefer `INTERPOLATION_MODE = "NONE"` for runtime control. |
 | `ASSEMBLY_ROOT_PART_CHECK` | `false` | Skip client interpolation while the primary part isn't the assembly root, such as when welded to another entity. |
+| `ESTIMATE_VELOCITY` | `NONE` | `NONE`, `LINEAR`, `ANGULAR` or `BOTH`. Give interpolated entities a velocity that follows their motion. See [Estimated velocity](#estimated-velocity). |
 
 !!! warning "Registering a type replaces it"
     `RegisterEntityType` replaces the whole type. Include every field you want to keep, including `TICK_RATE` and any distance overrides. To add full rotation to `PLAYER`:
@@ -281,9 +284,11 @@ The per-frame upload cap is `MAX_TOTAL_BYTES_PER_FRAME_PER_PLAYER + owned entiti
 
 `DEFAULT_INTERPOLATION_MODE` controls how clients move entities they don't own. The default is `"CFRAME"`.
 
-- `CFRAME`: sets the primary part's CFrame directly. 
+- `CFRAME`: sets the primary part's CFrame directly.
+- `BULK`: moves every `BULK` entity with one `workspace:BulkMoveTo` call per frame. Faster than `CFRAME` with many moving entities.
 - `ALIGN`: uses `AlignPosition` and `AlignOrientation` to move with physics. Useful for ragdolls.
 - `NONE`: leaves movement to your code. Snapshots still arrive for `Entity.GetAt`.
+- A function: applies the CFrame your own way. See [Interpolation mode function](#interpolation-mode-function).
 
 !!! warning
     `ALIGN` is experimental. Use it while ragdolling, then switch back to `CFRAME`. See [Ragdolls](../guides/ragdolls.md). `ALIGN` also uses resources as the client will be simulating the physics for that model (even if they don't have ownership).
@@ -293,6 +298,61 @@ The per-frame upload cap is `MAX_TOTAL_BYTES_PER_FRAME_PER_PLAYER + owned entiti
 Use `Entity.SetInterpolationMode(entity, "NONE")` to disable interpolation at runtime. Calling it on the server replicates the change to every client.
 
 `CUSTOM_INTERPOLATION = true` turns interpolation off for every entity of a type, and can't be changed at runtime.
+
+### Interpolation mode function
+
+An entity type's `INTERPOLATION_MODE` can be a function. Chrono still works out where the entity should be (snapshots, culling, ownership smoothing) and calls the function every frame with that CFrame, on clients that don't own the entity. The function decides how to apply it.
+
+```lua
+chrono.Config.RegisterEntityType("Boat", {
+	TICK_RATE = 1 / 20,
+	INTERPOLATION_MODE = function(entity, part: BasePart, cframe: CFrame, renderTime: number): boolean?
+		part.CFrame = cframe -- this is chrono's default behavior
+		return true
+	end,
+})
+```
+
+Return `true` once the part is at `cframe`. When the entity stops moving, Chrono then stops calling the function until a new snapshot arrives. Return nothing (or `false`) to keep being called every frame, for example while easing towards the target:
+
+```lua
+INTERPOLATION_MODE = function(entity, part, cframe)
+	part.CFrame = part.CFrame:Lerp(cframe, 0.3)
+	return (part.Position - cframe.Position).Magnitude < 0.01
+end,
+```
+
+If the function errors, Chrono warns and keeps calling it every frame, while other entities keep moving.
+
+With [`ESTIMATE_VELOCITY`](#estimated-velocity) set to anything but `NONE`, the function also gets both estimated velocities as `linearVelocity` and `angularVelocity` (nil when it's off). Chrono doesn't write them to the part in this mode, so apply them yourself if you want them:
+
+```lua
+INTERPOLATION_MODE = function(entity, part, cframe, renderTime, linearVelocity, angularVelocity)
+	part.CFrame = cframe
+	part.AssemblyLinearVelocity = linearVelocity or Vector3.zero
+	return true
+end,
+```
+
+!!! warning
+    Don't yield in the function. If you want to delay, create a new coroutine using `task.spawn` or `coroutine.wrap`. The function runs every frame, so yielding will stall other entities.
+
+
+### Estimated velocity
+
+On clients that don't own an entity, `AssemblyLinearVelocity` and `AssemblyAngularVelocity` read zero while Chrono interpolates it. 
+`ESTIMATE_VELOCITY` makes the client write a estimated velocity onto the primary part each frame.
+
+```lua
+chrono.Config.RegisterEntityType("PLAYER", {
+	TICK_RATE = 1 / 20,
+	BUFFER = 0,
+	MODEL_REPLICATION_MODE = "NATIVE_WITH_LOCK",
+	HALF_TICK_DISTANCE = math.huge,
+	ASSEMBLY_ROOT_PART_CHECK = true,
+	ESTIMATE_VELOCITY = "BOTH", -- or "LINEAR" / "ANGULAR" / "NONE"
+})
+```
 
 ### Interpolation function
 
@@ -304,6 +364,86 @@ chrono.Config.RegisterEntityType("Boat", {
 	TICK_RATE = 1 / 20,
 	INTERPOLATION_FUNCTION = function(from: CFrame, to: CFrame, v0: Vector3, v1: Vector3, t: number, dt: number): CFrame
 		return from:Lerp(to, t) -- linear
+	end,
+})
+```
+
+### Deload function
+
+`DELOAD_FUNCTION` runs on the client when an entity is removed. It receives the entity, its model, and a reason:
+
+- `"DESTROYED"`: the entity was destroyed. When the server destroys a `NATIVE` or `NATIVE_WITH_LOCK` entity, the model is usually removed on the client before Chrono's removal arrives, so the function isn't called.
+- `"OUT_OF_RANGE"`: the entity moved past `HALF_TICK_DISTANCE`, or a replication rule filtered it out. Only `NATIVE_WITH_LOCK` and `CUSTOM` entities leave by distance. `NATIVE` entities stay replicated at half rate however far away they are.
+
+The function is only called if the model is still in the game when the entity is removed.
+
+Return `true` if you handled the model yourself. Otherwise Chrono destroys `CUSTOM` models, and moves `NATIVE` and `NATIVE_WITH_LOCK` models far away and parents them to `nil`.
+
+### Load function
+
+`LOAD_FUNCTION` runs on the client when an entity's model loads, including when the entity comes back into range. It receives the entity and its model.
+
+### Fading in and out
+
+<video src="../assets/configurations/deload-fade.mp4" autoplay loop muted playsinline></video>
+
+This fades entities in when they load and out when they deload. It uses `LocalTransparencyModifier`. The deload returns `false` once the fade finishes, so the default still hides or destroys the model.
+
+```lua
+local TweenService = game:GetService("TweenService")
+local FADE_TIME = 0.5
+local FADE = TweenInfo.new(FADE_TIME)
+
+local function getFadeParts(model: Instance): { any }
+	local parts = {}
+	for _, instance in model:GetDescendants() do
+		if instance:IsA("BasePart") or instance:IsA("Decal") then
+			table.insert(parts, instance)
+		end
+	end
+	if model:IsA("BasePart") then
+		table.insert(parts, model)
+	end
+	return parts
+end
+
+chrono.Config.RegisterEntityType("NPC", {
+	TICK_RATE = 1 / 20,
+	LOAD_FUNCTION = function(entity, model)
+		for _, part in getFadeParts(model) do
+			part.LocalTransparencyModifier = 1
+			TweenService:Create(part, FADE, { LocalTransparencyModifier = 0 }):Play()
+		end
+	end,
+	DELOAD_FUNCTION = function(entity, model, reason)
+		if not model then
+			return false
+		end
+		for _, part in getFadeParts(model) do
+			TweenService:Create(part, FADE, { LocalTransparencyModifier = 1 }):Play()
+		end
+		task.wait(FADE_TIME)
+		return false
+	end,
+})
+```
+
+!!! note
+    `LOAD_FUNCTION` can run while the last `DELOAD_FUNCTION` is still running, if the entity comes back mid-fade. The example handles it because a new tween on the same property cancels the old one. If your functions do something else, such as adding effects or connections, handle that overlap yourself.
+
+### Keeping models parented
+
+By default, `NATIVE_WITH_LOCK` models are parented to `nil` while out of range. If you instead want them to be parked in workspace while out of range you can:
+
+```lua
+chrono.Config.RegisterEntityType("Character", {
+	...
+	DELOAD_FUNCTION = function(entity, model, reason)
+		if reason == "OUT_OF_RANGE" and model then
+			model:PivotTo(CFrame.new(0, 1e6, 0))
+			return true
+		end
+		return false
 	end,
 })
 ```
